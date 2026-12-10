@@ -68,14 +68,28 @@ class CloudStreamRepositoryClient {
                         val actual = sha256(bytes)
                         check(normalizeHash(expected) == actual) { "SHA-256 mismatch" }
                     }
-                    val temp = File(destination.parentFile, destination.name + ".part")
-                    temp.writeBytes(bytes)
-                    ZipFile(temp).use { zip ->
-                        check(zip.getEntry("manifest.json") != null) { "Missing manifest.json" }
-                        check(zip.getEntry("classes.dex") != null) { "Missing classes.dex" }
+                    val parent = destination.parentFile
+                        ?: error("Invalid extension destination directory")
+                    check(parent.exists() || parent.mkdirs()) {
+                        "Could not create extensions directory: ${parent.absolutePath}"
                     }
-                    check(temp.renameTo(destination)) { "Could not commit verified package" }
-                    destination
+                    val safeName = destination.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val safeDestination = File(parent, safeName)
+                    val temp = File(parent, "$safeName.part")
+                    try {
+                        temp.writeBytes(bytes)
+                        ZipFile(temp).use { zip ->
+                            check(zip.getEntry("manifest.json") != null) { "Missing manifest.json" }
+                            check(zip.getEntry("classes.dex") != null) { "Missing classes.dex" }
+                        }
+                        if (safeDestination.exists()) {
+                            check(safeDestination.delete()) { "Could not replace existing package" }
+                        }
+                        check(temp.renameTo(safeDestination)) { "Could not commit verified package" }
+                        safeDestination
+                    } finally {
+                        if (temp.exists()) temp.delete()
+                    }
                 }
             }
         }
