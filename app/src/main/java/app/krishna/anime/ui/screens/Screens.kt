@@ -1,5 +1,6 @@
 package app.krishna.anime.ui.screens
-
+import androidx.compose.foundation.lazy.grid.*
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -233,8 +234,9 @@ fun AccountScreen(onExtensions: () -> Unit) {
 fun ExtensionsScreen(onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    var repoUrl by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Add a CloudStream repo.json URL to inspect its plugin list.") }
+    var repoUrl by remember { mutableStateOf("https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json") }
+    var status by remember { mutableStateOf("Phisher Repo selected. Load it to fetch available extensions.") }
+    var packageStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var plugins by remember { mutableStateOf<List<app.krishna.anime.extensions.LegacyPluginInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     val client = remember { app.krishna.anime.extensions.CloudStreamRepositoryClient() }
@@ -269,12 +271,38 @@ fun ExtensionsScreen(onBack: () -> Unit) {
                     Text(plugin.name, color = Color.White, fontWeight = FontWeight.Bold)
                     Text("${plugin.internalName} • v${plugin.version}", color = Orange, fontSize = 11.sp)
                     Text(plugin.description, color = Muted, fontSize = 12.sp)
-                    Text("Package metadata available • runtime compatibility not verified", color = Muted, fontSize = 10.sp)
+                    Text(
+                        packageStatus[plugin.internalName] ?: "Listed in repository • plugin runtime not loaded",
+                        color = Muted, fontSize = 10.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            loading = true
+                            scope.launch {
+                                val destination = java.io.File(
+                                    context.filesDir,
+                                    "extensions/${plugin.internalName}.cs3"
+                                )
+                                runCatching { client.downloadAndInspect(plugin, destination).getOrThrow() }
+                                    .onSuccess {
+                                        packageStatus = packageStatus + (plugin.internalName to "Downloaded and package structure verified • execution not enabled")
+                                    }
+                                    .onFailure {
+                                        packageStatus = packageStatus + (plugin.internalName to "Download/verification failed: ${it.message ?: "unknown error"}")
+                                    }
+                                loading = false
+                            }
+                        },
+                        enabled = !loading && plugin.url.startsWith("https://")
+                    ) {
+                        Text("Download & verify package")
+                    }
                 }
             }
         }
         Text(
-            "Important: this browser reads standard repo.json / plugins.json metadata. It does not execute downloaded .cs3 code. True legacy compatibility requires the matching CloudStream API classes, plugin lifecycle and provider interfaces. Downloading and executing untrusted DEX code without a reviewed security model is unsafe.",
+            "Package download verifies the repository-provided size/hash (when present) and checks for manifest.json + classes.dex. It does NOT execute the extension. Streaming requires a compatible CloudStream API/runtime and extractor bridge; package verification alone is not runtime compatibility.",
             color = Muted, fontSize = 11.sp, modifier = Modifier.padding(18.dp)
         )
     }
