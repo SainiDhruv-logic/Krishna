@@ -40,7 +40,12 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
     val activity = context as? Activity
     var url by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var subtitleUrl by remember { mutableStateOf("") }
+    var subtitleLanguage by remember { mutableStateOf("English") }
+    var subtitleError by remember { mutableStateOf<String?>(null) }
+    var currentMediaUrl by remember(stream) { mutableStateOf(stream?.url.orEmpty()) }
     var isFullscreen by remember { mutableStateOf(false) }
+    val externalSubtitles = remember { mutableStateListOf<MediaItem.SubtitleConfiguration>() }
 
     val exoPlayer = remember(context, stream?.headers) {
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -51,19 +56,33 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
         ExoPlayer.Builder(context).setMediaSourceFactory(mediaSourceFactory).build()
     }
 
+    fun createMediaItem(mediaUrl: String): MediaItem {
+        val providerSubtitles = stream?.subtitles.orEmpty().map { subtitle ->
+            MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                .setLabel(subtitle.language)
+                .setLanguage(subtitle.language)
+                .apply { subtitle.mimeType?.let(::setMimeType) }
+                .build()
+        }
+        return MediaItem.Builder().setUri(mediaUrl).apply {
+            val allSubtitles = providerSubtitles + externalSubtitles
+            if (allSubtitles.isNotEmpty()) setSubtitleConfigurations(allSubtitles)
+        }.build()
+    }
+
+    fun reloadWithSubtitles() {
+        if (currentMediaUrl.isBlank()) return
+        val position = exoPlayer.currentPosition
+        val wasPlaying = exoPlayer.isPlaying
+        exoPlayer.setMediaItem(createMediaItem(currentMediaUrl), position)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = wasPlaying
+    }
+
     LaunchedEffect(stream, exoPlayer) {
         stream?.let { selected ->
-            val subtitles = selected.subtitles.map { subtitle ->
-                MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
-                    .setLabel(subtitle.language)
-                    .setLanguage(subtitle.language)
-                    .apply { subtitle.mimeType?.let(::setMimeType) }
-                    .build()
-            }
-            val mediaItem = MediaItem.Builder().setUri(selected.url).apply {
-                if (subtitles.isNotEmpty()) setSubtitleConfigurations(subtitles)
-            }.build()
-            exoPlayer.setMediaItem(mediaItem)
+            currentMediaUrl = selected.url
+            exoPlayer.setMediaItem(createMediaItem(selected.url))
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         }
@@ -123,12 +142,7 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
             }
         }
 
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .then(if (isFullscreen) Modifier.weight(1f) else Modifier.weight(1f)),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -162,7 +176,64 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
             Column(Modifier.fillMaxWidth().background(Color(0xFF101720)).padding(16.dp)) {
                 Text("Subtitles", color = Color.White, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "Tap the subtitle icon above to choose an available subtitle track or turn subtitles off.",
+                    "Choose an embedded/provider track, or add an external .srt/.vtt subtitle URL.",
+                    color = Color(0xFF9AA6B2), style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = subtitleUrl,
+                    onValueChange = { subtitleUrl = it; subtitleError = null },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Subtitle URL (.srt or .vtt)") },
+                    placeholder = { Text("https://example.com/subtitle.vtt") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = subtitleLanguage,
+                    onValueChange = { subtitleLanguage = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Subtitle language / label") },
+                    singleLine = true
+                )
+                subtitleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                Button(
+                    onClick = {
+                        val cleanUrl = subtitleUrl.trim()
+                        if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
+                            subtitleError = "Enter a valid HTTP(S) subtitle URL."
+                        } else if (currentMediaUrl.isBlank()) {
+                            subtitleError = "Play a video before adding an external subtitle."
+                        } else {
+                            val path = Uri.parse(cleanUrl).lastPathSegment.orEmpty().lowercase()
+                            val mimeType = when {
+                                path.endsWith(".srt") -> "application/x-subrip"
+                                path.endsWith(".vtt") -> "text/vtt"
+                                else -> null
+                            }
+                            if (mimeType == null) {
+                                subtitleError = "Subtitle URL must end in .srt or .vtt."
+                            } else {
+                                externalSubtitles.add(
+                                    MediaItem.SubtitleConfiguration.Builder(Uri.parse(cleanUrl))
+                                        .setMimeType(mimeType)
+                                        .setLanguage(subtitleLanguage.ifBlank { "und" })
+                                        .setLabel(subtitleLanguage.ifBlank { "Subtitle" })
+                                        .build()
+                                )
+                                reloadWithSubtitles()
+                                subtitleUrl = ""
+                                subtitleError = null
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.Subtitles, null)
+                    Text("  Add external subtitle")
+                }
+                Text(
+                    "After adding, tap the subtitle icon to select its language or turn subtitles off.",
                     color = Color(0xFF9AA6B2), style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(12.dp))
@@ -180,7 +251,9 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
                         if (!url.startsWith("https://") && !url.startsWith("http://")) {
                             error = "Enter a valid HTTP(S) media URL."
                         } else {
-                            exoPlayer.setMediaItem(MediaItem.fromUri(url))
+                            currentMediaUrl = url.trim()
+                            externalSubtitles.clear()
+                            exoPlayer.setMediaItem(createMediaItem(currentMediaUrl))
                             exoPlayer.prepare()
                             exoPlayer.playWhenReady = true
                         }
@@ -191,7 +264,7 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
                     Text("  Play stream")
                 }
                 Text(
-                    "Direct MP4 and supported HLS/DASH URLs. Subtitle selection appears when the stream provides subtitle tracks.",
+                    "Direct MP4 and supported HLS/DASH URLs. Subtitle selection appears when tracks are available.",
                     color = Color(0xFF9AA6B2), style = MaterialTheme.typography.bodySmall
                 )
             }
