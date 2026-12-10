@@ -1,38 +1,4 @@
-
-
-    val subtitleFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { selectedUri ->
-        if (selectedUri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    selectedUri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            val mime = context.contentResolver.getType(selectedUri)
-                ?: when (selectedUri.lastPathSegment.orEmpty().lowercase()) {
-                    else -> if (selectedUri.lastPathSegment.orEmpty().lowercase().endsWith(".srt"))
-                        "application/x-subrip" else "text/vtt"
-                }
-            if (mime !in listOf("application/x-subrip", "application/vnd.ms-srt", "text/vtt")) {
-                subtitleError = "Choose an SRT or VTT subtitle file."
-            } else if (currentMediaUrl.isBlank()) {
-                subtitleError = "Play a video before adding an external subtitle."
-            } else {
-                val normalizedMime = if (mime == "text/vtt") "text/vtt" else "application/x-subrip"
-                externalSubtitles.add(
-                    MediaItem.SubtitleConfiguration.Builder(selectedUri)
-                        .setMimeType(normalizedMime)
-                        .setLanguage(subtitleLanguage.ifBlank { "und" })
-                        .setLabel(subtitleLanguage.ifBlank { "Subtitle file" })
-                        .build()
-                )
-                reloadWithSubtitles()
-                subtitleError = null
-            }
-        }
-    }package app.krishna.anime.ui.screens
+package app.krishna.anime.ui.screens
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
@@ -82,6 +48,7 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
     var currentMediaUrl by remember(stream) { mutableStateOf(stream?.url.orEmpty()) }
     var isFullscreen by remember { mutableStateOf(false) }
     val externalSubtitles = remember { mutableStateListOf<MediaItem.SubtitleConfiguration>() }
+
     val exoPlayer = remember(context, stream?.headers) {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
@@ -112,6 +79,40 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
         exoPlayer.setMediaItem(createMediaItem(currentMediaUrl), position)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = wasPlaying
+    }
+
+    val subtitleFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { selectedUri ->
+        if (selectedUri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    selectedUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val path = selectedUri.lastPathSegment.orEmpty().lowercase()
+            val mime = context.contentResolver.getType(selectedUri)
+                ?: if (path.endsWith(".srt")) "application/x-subrip"
+                else if (path.endsWith(".vtt")) "text/vtt" else null
+
+            if (mime !in listOf("application/x-subrip", "application/vnd.ms-srt", "text/vtt")) {
+                subtitleError = "Choose an SRT or VTT subtitle file."
+            } else if (currentMediaUrl.isBlank()) {
+                subtitleError = "Play a video before adding an external subtitle."
+            } else {
+                val normalizedMime = if (mime == "text/vtt") "text/vtt" else "application/x-subrip"
+                externalSubtitles.add(
+                    MediaItem.SubtitleConfiguration.Builder(selectedUri)
+                        .setMimeType(normalizedMime)
+                        .setLanguage(subtitleLanguage.ifBlank { "und" })
+                        .setLabel(subtitleLanguage.ifBlank { "Subtitle file" })
+                        .build()
+                )
+                reloadWithSubtitles()
+                subtitleError = null
+            }
+        }
     }
 
     LaunchedEffect(stream, exoPlayer) {
@@ -232,13 +233,6 @@ fun PlayerScreen(onBack: () -> Unit, stream: StreamLink? = null) {
                     singleLine = true
                 )
                 subtitleError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                OutlinedButton(
-                    onClick = { subtitleFilePicker.launch(arrayOf("application/x-subrip", "text/vtt", "application/octet-stream")) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Subtitles, null)
-                    Text("  Choose subtitle file from device")
-                }
                 Button(
                     onClick = {
                         val cleanUrl = subtitleUrl.trim()
