@@ -234,12 +234,30 @@ fun AccountScreen(onExtensions: () -> Unit) {
 fun ExtensionsScreen(onBack: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
+    val installStore = remember { app.krishna.anime.extensions.ExtensionInstallStore(context) }
+    val installedIds by installStore.installedIds.collectAsState(initial = emptySet())
     var repoUrl by remember { mutableStateOf("https://raw.githubusercontent.com/phisher98/cloudstream-extensions-phisher/refs/heads/builds/repo.json") }
-    var status by remember { mutableStateOf("Phisher Repo selected. Load it to fetch available extensions.") }
-    var packageStatus by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Restoring your saved extension repository...") }
     var plugins by remember { mutableStateOf<List<app.krishna.anime.extensions.LegacyPluginInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     val client = remember { app.krishna.anime.extensions.CloudStreamRepositoryClient() }
+
+    LaunchedEffect(Unit) {
+        val savedUrl = installStore.lastRepositoryUrl.first()
+        repoUrl = savedUrl
+        runCatching { client.fetchRepository(savedUrl) }
+            .onSuccess { plugins = it; status = "Restored ${it.size} extensions from your saved repository." }
+            .onFailure { status = "Could not refresh repository: ${it.message ?: "network error"}. Your installed packages remain saved." }
+    }
+    val visiblePlugins = remember(plugins, searchQuery) {
+        plugins.filter {
+            searchQuery.isBlank() ||
+                it.name.contains(searchQuery, ignoreCase = true) ||
+                it.internalName.contains(searchQuery, ignoreCase = true) ||
+                it.description.contains(searchQuery, ignoreCase = true)
+        }
+    }
 
     ScreenColumn {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -255,6 +273,7 @@ fun ExtensionsScreen(onBack: () -> Unit) {
             onClick = {
                 loading = true
                 scope.launch {
+                    installStore.saveRepository(repoUrl)
                     runCatching { client.fetchRepository(repoUrl) }
                         .onSuccess { plugins = it; status = "Loaded ${it.size} extension entries." }
                         .onFailure { status = it.message ?: "Repository request failed." }
@@ -265,15 +284,27 @@ fun ExtensionsScreen(onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp)
         ) { Text(if (loading) "Loading repository..." else "Load repository") }
         Text(status, color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
-        plugins.forEach { plugin ->
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+            label = { Text("Search extensions") },
+            leadingIcon = { Icon(Icons.Default.Search, null) },
+            singleLine = true
+        )
+        Text("${visiblePlugins.size} matching extensions", color = Muted, modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
+        visiblePlugins.forEach { plugin ->
             Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), colors = CardDefaults.cardColors(containerColor = Panel)) {
                 Column(Modifier.padding(14.dp)) {
                     Text(plugin.name, color = Color.White, fontWeight = FontWeight.Bold)
                     Text("${plugin.internalName} • v${plugin.version}", color = Orange, fontSize = 11.sp)
                     Text(plugin.description, color = Muted, fontSize = 12.sp)
+                    val installed = plugin.internalName in installedIds &&
+                        java.io.File(context.filesDir, "extensions/${plugin.internalName}.cs3").exists()
                     Text(
-                        packageStatus[plugin.internalName] ?: "Listed in repository • plugin runtime not loaded",
-                        color = Muted, fontSize = 10.sp
+                        if (installed) "Installed locally • saved across app restarts • runtime integration pending"
+                        else "Available in repository • not installed",
+                        color = if (installed) Orange else Muted, fontSize = 10.sp
                     )
                     Spacer(Modifier.height(8.dp))
                     OutlinedButton(
@@ -284,19 +315,27 @@ fun ExtensionsScreen(onBack: () -> Unit) {
                                     context.filesDir,
                                     "extensions/${plugin.internalName}.cs3"
                                 )
-                                runCatching { client.downloadAndInspect(plugin, destination).getOrThrow() }
+                                runCatching {
+                                    if (destination.exists() && plugin.internalName in installedIds) {
+                                        destination
+                                    } else {
+                                        client.downloadAndInspect(plugin, destination).getOrThrow().also {
+                                            installStore.markInstalled(plugin.internalName)
+                                        }
+                                    }
+                                }
                                     .onSuccess {
-                                        packageStatus = packageStatus + (plugin.internalName to "Downloaded and package structure verified • execution not enabled")
+                                        status = "${plugin.name} is installed locally. Download skipped when already present."
                                     }
                                     .onFailure {
-                                        packageStatus = packageStatus + (plugin.internalName to "Download/verification failed: ${it.message ?: "unknown error"}")
+                                        status = "Install failed: ${it.message ?: "unknown error"}"
                                     }
                                 loading = false
                             }
                         },
                         enabled = !loading && plugin.url.startsWith("https://")
                     ) {
-                        Text("Download & verify package")
+                        Text(if (plugin.internalName in installedIds) "Installed • verify/open" else "Download & install")
                     }
                 }
             }
